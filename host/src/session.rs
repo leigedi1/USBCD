@@ -389,11 +389,14 @@ fn run_inner(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<()> 
             "Kein Hardware-Encoder – Windows empfiehlt {lw}x{lh} statt {w}x{h} (flüssiger, das Tablet rechnet hoch)"
         );
     }
-    let changed = match crate::helper::vdd_on(w, h, hz, size, light) {
-        // älterer Hilfsdienst kennt Größe bzw. Empfehlung noch nicht: ohne sie weiter
-        Err(e) if size.is_some() && e.to_string().contains("ungültig") => {
-            crate::log!("Hilfsdienst kennt die Displaygröße nicht ({e}) – ohne sie weiter");
-            crate::helper::vdd_on(w, h, hz, None, false)?
+    // Auflösung des PC-Bildschirms zusätzlich anbieten: beim Duplizieren nimmt Windows
+    // dann diese, statt dem PC-Bildschirm das Seitenverhältnis des Tablets aufzuzwingen
+    let pc_res = pc_resolution(cfg);
+    let changed = match crate::helper::vdd_on(w, h, hz, size, light, pc_res) {
+        // älterer Hilfsdienst kennt Größe, Empfehlung bzw. PC-Auflösung noch nicht: ohne sie
+        Err(e) if (size.is_some() || pc_res.is_some()) && e.to_string().contains("ungültig") => {
+            crate::log!("Hilfsdienst kennt die Zusatzangaben nicht ({e}) – ohne sie weiter");
+            crate::helper::vdd_on(w, h, hz, None, false, None)?
         }
         r => r?,
     };
@@ -618,6 +621,18 @@ fn connect(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<(TcpSt
     })
 }
 
+/// Auflösung des Hauptbildschirms (für „Duplizieren“). Gespiegelt ist sie nicht zu
+/// sehen – dann die zuletzt gesehene, damit die Liste des Treibers nicht hin und her
+/// wechselt (jede Änderung lädt ihn neu).
+fn pc_resolution(cfg: &Config) -> Option<(u32, u32)> {
+    static LAST: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = display::primary_resolution(&cfg.display_match) {
+        *last = Some(r);
+    }
+    *last
+}
+
 /// Windows spiegelt den Tablet-Monitor („Duplizieren“): Das ist erlaubt (manche wollen
 /// genau das), aber oft ungewollt – einmal darauf hinweisen, mit Knopf zum Erweitern.
 fn mirrored_notice() {
@@ -792,7 +807,10 @@ impl Live {
         }
         std::thread::sleep(Duration::from_millis(300));
         if let Some(why) = topology_change(ctx.vd, &topology()) {
-            crate::log!("Anzeige-Aufbau in Windows geändert ({why}) – Tablet wird neu verbunden");
+            // Flag setzen, damit der LayoutWatcher es nicht ein zweites Mal meldet
+            if !TOPOLOGY_CHANGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                crate::log!("Anzeige-Aufbau in Windows geändert ({why}) – Tablet wird neu verbunden");
+            }
             return Err(Disconnected.into());
         }
         if started.elapsed() > Duration::from_secs(20) {

@@ -61,6 +61,18 @@ pub fn offered_modes(w: u32, h: u32, hz: u32) -> Vec<(u32, u32, u32)> {
     modes
 }
 
+/// Zusätzliche Auflösung für „Duplizieren“: Windows zeigt beim Spiegeln auf beiden
+/// Bildschirmen dieselbe Auflösung. Bietet der Tablet-Monitor nur das Seitenverhältnis des
+/// Tablets an, bekommt der PC-Bildschirm schwarze Balken. Mit der Auflösung des
+/// Hauptbildschirms (`pc`) wählt Windows diese – den Rand hat dann das Tablet.
+/// Nur bei anderem Seitenverhältnis als das Tablet; immer mit 60 Hz (kann jeder Bildschirm).
+pub fn mirror_mode(w: u32, h: u32, hz: u32, pc: Option<(u32, u32)>) -> Option<(u32, u32, u32)> {
+    let (pw, ph) = pc?;
+    let m = (pw, ph, 60);
+    let same_aspect = pw as u64 * h as u64 == ph as u64 * w as u64;
+    (!same_aspect && mode_ok(pw, ph, 60) && !offered_modes(w, h, hz).contains(&m)).then_some(m)
+}
+
 /// Setzt eine Option im Abschnitt `<options>` (dort liest der Treiber `CustomEdid`).
 /// Fehlt sie, kommt sie an den Anfang von `<options>`; fehlt auch das, wird es angelegt.
 fn set_option(xml: &str, tag: &str, value: &str) -> String {
@@ -78,10 +90,19 @@ fn set_option(xml: &str, tag: &str, value: &str) -> String {
 
 /// Trägt genau einen Monitor mit den Auflösungen aus `offered_modes` ein. `own_edid`:
 /// eigene Monitor-Beschreibung mit der echten Tablet-Größe laden (`user_edid.bin`).
-pub fn patch_settings(xml: &str, w: u32, h: u32, hz: u32, own_edid: bool) -> String {
+/// `pc`: Auflösung des Hauptbildschirms (siehe `mirror_mode`).
+pub fn patch_settings(
+    xml: &str,
+    w: u32,
+    h: u32,
+    hz: u32,
+    own_edid: bool,
+    pc: Option<(u32, u32)>,
+) -> String {
     let mut x = replace_section(xml, "monitors", "\n    <count>1</count>\n  ");
 
-    let modes = offered_modes(w, h, hz);
+    let mut modes = offered_modes(w, h, hz);
+    modes.extend(mirror_mode(w, h, hz, pc));
     let mut res = String::from("\n");
     for (w, h, r) in &modes {
         res.push_str(&format!(
@@ -154,6 +175,7 @@ pub fn ensure_settings(
     hz: u32,
     size: Option<crate::edid::SizeMm>,
     light: bool,
+    pc: Option<(u32, u32)>,
 ) -> Result<bool> {
     if !mode_ok(w, h, hz) {
         bail!("ungültiger Modus {w}x{h}@{hz}");
@@ -187,7 +209,7 @@ pub fn ensure_settings(
             )
         )
     })?;
-    let new = patch_settings(&old, w, h, hz, size.is_some());
+    let new = patch_settings(&old, w, h, hz, size.is_some(), pc);
     if new == old {
         return Ok(edid_changed);
     }
@@ -279,8 +301,9 @@ pub fn turn_on(
     hz: u32,
     size: Option<crate::edid::SizeMm>,
     light: bool,
+    pc: Option<(u32, u32)>,
 ) -> Result<bool> {
-    let changed = ensure_settings(w, h, hz, size, light)?;
+    let changed = ensure_settings(w, h, hz, size, light, pc)?;
     if changed {
         restart()?;
     } else {
@@ -292,6 +315,25 @@ pub fn turn_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pc_resolution_for_mirroring() {
+        // 16:9-PC, 5:3-Tablet: zusätzlich anbieten, mit 60 Hz
+        assert_eq!(mirror_mode(2000, 1200, 60, Some((2560, 1440))), Some((2560, 1440, 60)));
+        assert_eq!(mirror_mode(2560, 1600, 120, Some((1920, 1080))), Some((1920, 1080, 60)));
+        // gleiches Seitenverhältnis: nicht nötig
+        assert_eq!(mirror_mode(2000, 1200, 60, Some((1000, 600))), None);
+        assert_eq!(mirror_mode(2560, 1600, 60, Some((1920, 1200))), None);
+        // unbekannt oder unsinnig: nichts
+        assert_eq!(mirror_mode(2000, 1200, 60, None), None);
+        assert_eq!(mirror_mode(2000, 1200, 60, Some((100, 50))), None);
+        // landet in der Liste des Treibers, hinter den Tablet-Auflösungen
+        let x = patch_settings(SAMPLE, 2000, 1200, 60, false, Some((2560, 1440)));
+        assert!(x.contains("<width>2560</width>\n      <height>1440</height>\n      <refresh_rate>60</refresh_rate>"));
+        assert!(x.find("<width>2000</width>").unwrap() < x.find("<width>2560</width>").unwrap());
+        let y = patch_settings(SAMPLE, 2000, 1200, 60, false, None);
+        assert!(!y.contains("<width>2560</width>"));
+    }
 
     #[test]
     fn lighter_mode() {
@@ -324,7 +366,7 @@ mod tests {
 
     #[test]
     fn patches_existing() {
-        let x = patch_settings(SAMPLE, 2560, 1600, 120, false);
+        let x = patch_settings(SAMPLE, 2560, 1600, 120, false, None);
         assert!(x.contains("<count>1</count>"));
         assert!(!x.contains("<count>3</count>"));
         assert!(x.contains("<width>2560</width>"));
@@ -334,7 +376,7 @@ mod tests {
         assert!(!x.contains("<g_refresh_rate>90</g_refresh_rate>"));
         assert!(x.contains("<friendlyname>default</friendlyname>"));
         // idempotent
-        assert_eq!(patch_settings(&x, 2560, 1600, 120, false), x);
+        assert_eq!(patch_settings(&x, 2560, 1600, 120, false, None), x);
     }
 
     #[test]
@@ -384,17 +426,17 @@ mod tests {
     #[test]
     fn own_edid_switch() {
         let real = "<vdd_settings>\n  <options>\n\t\t<CustomEdid>false</CustomEdid> <!-- Kommentar -->\n\t\t<HardwareCursor>true</HardwareCursor>\n  </options>\n</vdd_settings>\n";
-        let on = patch_settings(real, 2000, 1200, 60, true);
+        let on = patch_settings(real, 2000, 1200, 60, true, None);
         assert!(on.contains("<CustomEdid>true</CustomEdid> <!-- Kommentar -->"));
         assert!(on.contains("<HardwareCursor>true</HardwareCursor>"));
-        assert_eq!(patch_settings(&on, 2000, 1200, 60, true), on);
-        let off = patch_settings(&on, 2000, 1200, 60, false);
+        assert_eq!(patch_settings(&on, 2000, 1200, 60, true, None), on);
+        let off = patch_settings(&on, 2000, 1200, 60, false, None);
         assert!(off.contains("<CustomEdid>false</CustomEdid>"));
         // ohne Eintrag: kommt in <options>, ohne <options>: wird angelegt
-        let x = patch_settings("<vdd_settings>\n  <options>\n  </options>\n</vdd_settings>\n", 2000, 1200, 60, true);
+        let x = patch_settings("<vdd_settings>\n  <options>\n  </options>\n</vdd_settings>\n", 2000, 1200, 60, true, None);
         let o = x.find("<options>").unwrap();
         assert!(x[o..].find("<CustomEdid>true</CustomEdid>").unwrap() < x[o..].find("</options>").unwrap());
-        let y = patch_settings("<vdd_settings>\n</vdd_settings>\n", 2000, 1200, 60, true);
+        let y = patch_settings("<vdd_settings>\n</vdd_settings>\n", 2000, 1200, 60, true, None);
         assert!(y.contains("<options>") && y.contains("<CustomEdid>true</CustomEdid>"));
         assert_eq!(y.matches("<CustomEdid>").count(), 1);
     }
@@ -409,7 +451,7 @@ mod tests {
 
     #[test]
     fn inserts_missing_sections() {
-        let x = patch_settings("<vdd_settings>\n</vdd_settings>\n", 1920, 1200, 60, false);
+        let x = patch_settings("<vdd_settings>\n</vdd_settings>\n", 1920, 1200, 60, false, None);
         assert!(x.contains("<resolutions>"));
         assert!(x.contains("<monitors>"));
         assert_eq!(x.matches("<g_refresh_rate>").count(), 1);

@@ -116,6 +116,23 @@ pub fn find_virtual_display(patterns: &[String]) -> Option<VirtualDisplay> {
     None
 }
 
+/// Auflösung des Hauptbildschirms, wie in Windows eingestellt – für „Duplizieren“
+/// (siehe vdd::mirror_mode). None, solange der Tablet-Monitor ihn gerade spiegelt (dann
+/// zeigt er die gemeinsame Auflösung, nicht seine eigene) oder er nicht zu finden ist.
+pub fn primary_resolution(patterns: &[String]) -> Option<(u32, u32)> {
+    if find_virtual_display(patterns).is_some_and(|d| d.mirrored) {
+        return None;
+    }
+    for i in 0..64 {
+        let Some(a) = enum_adapter(i) else { break };
+        if a.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE == 0 {
+            continue;
+        }
+        return mode_of(&from_wide(&a.DeviceName)).map(|(w, h, _)| (w, h));
+    }
+    None
+}
+
 pub fn primary_gpu_vendor() -> GpuVendor {
     for i in 0..64 {
         let Some(a) = enum_adapter(i) else { break };

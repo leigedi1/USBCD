@@ -5,10 +5,12 @@
 //! mit geprüften Werten (keine Pfade, keine Programmaufrufe, keine Skripte):
 //!
 //!   ping
-//!   vdd-on <breite> <höhe> <hz> [<mm breit> <mm hoch> [light]]
+//!   vdd-on <breite> <höhe> <hz> [<mm breit> <mm hoch> [light]] [pc <breite> <höhe>]
 //!                                   virtuellen Monitor mit diesem Modus einschalten; mit
 //!                                   Größe meldet er Windows die echten Tablet-Maße, mit
-//!                                   „light“ empfiehlt er die nächstkleinere Auflösung
+//!                                   „light“ empfiehlt er die nächstkleinere Auflösung, mit
+//!                                   „pc“ bietet er zusätzlich die Auflösung des
+//!                                   Hauptbildschirms an (für „Duplizieren“)
 //!   vdd-off                         virtuellen Monitor ausschalten
 //!   speaker-prepare <0|1> [name]    Tablet-Lautsprecher benennen, Mehrkanal-Variante
 //!                                   und ggf. „CABLE Output“ ausblenden
@@ -78,6 +80,8 @@ pub enum Cmd {
         size: Option<crate::edid::SizeMm>,
         /// kleinere Auflösung empfehlen (kein Hardware-Encoder)
         light: bool,
+        /// Auflösung des Hauptbildschirms zusätzlich anbieten (für „Duplizieren“)
+        pc: Option<(u32, u32)>,
     },
     VddOff,
     Speaker { hide_output: bool, name: String },
@@ -107,7 +111,19 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "ping" if rest.is_empty() => Ok(Cmd::Ping),
         "vdd-off" if rest.is_empty() => Ok(Cmd::VddOff),
         "vdd-on" => {
-            let mut a = rest.split(' ');
+            // „pc <breite> <höhe>“ steht immer am Ende
+            let (main, pc) = match rest.split_once(" pc ") {
+                Some((m, p)) => {
+                    let mut b = p.split(' ');
+                    let (pw, ph) = (num(b.next())?, num(b.next())?);
+                    if b.next().is_some() || !crate::vdd::mode_ok(pw, ph, 60) {
+                        return Err(format!("ungültiger Modus {rest}"));
+                    }
+                    (m, Some((pw, ph)))
+                }
+                None => (rest, None),
+            };
+            let mut a = main.split(' ');
             let (w, h, hz) = (num(a.next())?, num(a.next())?, num(a.next())?);
             if !crate::vdd::mode_ok(w, h, hz) {
                 return Err(format!("ungültiger Modus {rest}"));
@@ -134,7 +150,14 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             if a.next().is_some() {
                 return Err(format!("ungültiger Modus {rest}"));
             }
-            Ok(Cmd::VddOn { w, h, hz, size, light })
+            Ok(Cmd::VddOn {
+                w,
+                h,
+                hz,
+                size,
+                light,
+                pc,
+            })
         }
         "speaker-prepare" => {
             let (flag, name) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -164,10 +187,15 @@ fn execute(cmd: Cmd) -> Result<String> {
             hz,
             size,
             light,
+            pc,
         } => {
-            let changed = crate::vdd::turn_on(w, h, hz, size, light)?;
+            let changed = crate::vdd::turn_on(w, h, hz, size, light, pc)?;
             if changed {
                 let mm = size.map_or(String::new(), |s| format!(", {}×{} mm", s.w, s.h));
+                let mm = match crate::vdd::mirror_mode(w, h, hz, pc) {
+                    Some((pw, ph, _)) => format!("{mm}, für Duplizieren auch {pw}x{ph}"),
+                    None => mm,
+                };
                 let rec = if light {
                     let (lw, lh) = crate::vdd::light_mode(w, h, hz);
                     format!(", empfohlen {lw}x{lh}")
@@ -370,12 +398,16 @@ pub fn vdd_on(
     hz: u32,
     size: Option<crate::edid::SizeMm>,
     light: bool,
+    pc: Option<(u32, u32)>,
 ) -> Result<bool> {
-    let cmd = match size {
+    let mut cmd = match size {
         Some(s) if light => format!("vdd-on {w} {h} {hz} {} {} light", s.w, s.h),
         Some(s) => format!("vdd-on {w} {h} {hz} {} {}", s.w, s.h),
         None => format!("vdd-on {w} {h} {hz}"),
     };
+    if let Some((pw, ph)) = pc {
+        cmd.push_str(&format!(" pc {pw} {ph}"));
+    }
     Ok(call(&cmd)? == "changed")
 }
 
@@ -735,7 +767,8 @@ mod tests {
                 h: 1200,
                 hz: 60,
                 size: None,
-                light: false
+                light: false,
+                pc: None
             })
         );
         assert_eq!(
@@ -745,7 +778,8 @@ mod tests {
                 h: 1200,
                 hz: 60,
                 size: Some(crate::edid::SizeMm { w: 227, h: 136 }),
-                light: false
+                light: false,
+                pc: None
             })
         );
         assert_eq!(
@@ -755,9 +789,37 @@ mod tests {
                 h: 1200,
                 hz: 60,
                 size: Some(crate::edid::SizeMm { w: 227, h: 136 }),
-                light: true
+                light: true,
+                pc: None
             })
         );
+        assert_eq!(
+            parse("vdd-on 2000 1200 60 227 136 light pc 2560 1440"),
+            Ok(Cmd::VddOn {
+                w: 2000,
+                h: 1200,
+                hz: 60,
+                size: Some(crate::edid::SizeMm { w: 227, h: 136 }),
+                light: true,
+                pc: Some((2560, 1440))
+            })
+        );
+        assert_eq!(
+            parse("vdd-on 2000 1200 60 pc 1920 1080"),
+            Ok(Cmd::VddOn {
+                w: 2000,
+                h: 1200,
+                hz: 60,
+                size: None,
+                light: false,
+                pc: Some((1920, 1080))
+            })
+        );
+        assert!(parse("vdd-on 2000 1200 60 pc 1920").is_err());
+        assert!(parse("vdd-on 2000 1200 60 pc 1920 1080 1").is_err());
+        assert!(parse("vdd-on 2000 1200 60 pc 99999 1080").is_err());
+        assert!(parse("vdd-on 2000 1200 60 pc 10 10").is_err());
+        assert!(parse("vdd-on 2000 1200 60 pc 1920 1080 pc 1920 1080").is_err());
         assert!(parse("vdd-on 2000 1200 60 light").is_err());
         assert!(parse("vdd-on 2000 1200 60 227 136 light light").is_err());
         assert!(parse("vdd-on 2000 1200 60 227 136 Light").is_err());
