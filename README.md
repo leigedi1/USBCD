@@ -44,7 +44,7 @@ Language: English or German – setup, Windows program and tablet app follow the
 |---|---|---|
 | Samsung Galaxy Tab S6 Lite | SM-P620 | everything works (picture, touch, S Pen with pressure and side button, sound, volume keys, webcam) |
 | Samsung Galaxy Tab S9 | SM-X710 | everything works, picture at 2560×1600 and 120 Hz (user report) |
-| Xiaomi Pad 7 | 2410CRP4CG | picture at 3200×2136, touch, sound, volume keys and webcam work; pen not tested (user report) |
+| Xiaomi Pad 7 | 2410CRP4CG | picture at 3200×2136 and 77 Hz (up to 144 Hz at 1600×1068), touch, sound, volume keys and webcam work; pen not tested (user report) |
 
 USBCD only uses the usual Android interfaces, so it should run on other tablets too. Most of them haven't been
 tried yet, though.
