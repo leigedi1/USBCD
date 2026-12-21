@@ -583,6 +583,10 @@ fn run_inner(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<()> 
             return Err(Disconnected.into());
         }
         crate::state::take_reconnect(); // alte Anfragen verwerfen – diese Übertragung ist frisch
+        // … außer der Anzeige-Aufbau hat sich geändert (die Anfrage dazu wäre eben verworfen)
+        if TOPOLOGY_CHANGED.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Disconnected.into());
+        }
         let started = Instant::now();
         match video::stream(&live.cur, &live.params, &mut sock)? {
             StreamEnd::EncoderExited => live.encoder_exited(&ctx, started)?,
@@ -677,13 +681,23 @@ fn attach_monitor(cfg: &Config, w: u32, h: u32, hz: u32) -> Result<(display::Vir
             Err(e) => crate::log!("Tablet-Monitor anhängen: {e:#}"),
         }
     }
+    // Gespiegelt hängt das Tablet am Ausgang des PC-Bildschirms: dessen Auflösung und Lage
+    // nicht anfassen (sonst bekäme der PC-Bildschirm die Auflösung des Tablets)
+    if vd.mirrored {
+        crate::log!(
+            "Tablet-Monitor wird gespiegelt (an {}) – Auflösung und Lage bleiben, wie Windows sie gewählt hat",
+            vd.device_name
+        );
+    }
     // Eine in Windows gewählte kleinere Auflösung im Seitenverhältnis des Tablets bleibt
     // (Windows merkt sie sich), sonst die des Tablets
     let (tw, th, thz) = match display::mode_of(&vd.device_name) {
         Some(m) if vd.attached && crate::vdd::offered_modes(w, h, hz).contains(&m) => m,
         _ => (w, h, hz),
     };
-    if let Err(e) = display::set_mode(&vd, tw, th, thz, cfg.display_position) {
+    if vd.mirrored {
+        // nichts setzen
+    } else if let Err(e) = display::set_mode(&vd, tw, th, thz, cfg.display_position) {
         crate::log!(
             "Modus setzen: {e:#} – aktueller Modus: {:?}",
             display::mode_of(&vd.device_name)
@@ -769,6 +783,16 @@ impl Live {
         if crate::state::windows_ending() {
             // Windows hat ffmpeg beim Herunterfahren beendet – nicht neu starten
             crate::log!("Windows wird beendet – Bildübertragung nicht neu gestartet");
+            return Err(Disconnected.into());
+        }
+        // ffmpeg endet, weil Windows den Anzeige-Aufbau geändert hat (Duplizieren ↔
+        // Erweitern): nicht die alte Aufnahme wiederholen, sondern gleich neu verbinden
+        if TOPOLOGY_CHANGED.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Disconnected.into());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        if let Some(why) = topology_change(ctx.vd, &topology()) {
+            crate::log!("Anzeige-Aufbau in Windows geändert ({why}) – Tablet wird neu verbunden");
             return Err(Disconnected.into());
         }
         if started.elapsed() > Duration::from_secs(20) {
@@ -1415,6 +1439,28 @@ impl Drop for PowerWatcher {
     }
 }
 
+/// Wo hängt der Tablet-Monitor jetzt: (Ausgang, gespiegelt); None = gerade nicht zu finden.
+fn topology() -> Option<(String, bool)> {
+    display::find_virtual_display(&crate::config::current().display_match)
+        .map(|d| (d.device_name.to_ascii_uppercase(), d.mirrored))
+}
+
+/// Grund, neu zu verbinden, wenn der Tablet-Monitor jetzt woanders hängt als beim Start
+/// der Verbindung (Duplizieren ↔ Erweitern). Ist er gar nicht zu finden (Tablet
+/// ausgeschaltet, „Nur PC-Bildschirm“), regelt das der übrige Ablauf.
+fn topology_change(vd: &display::VirtualDisplay, now: &Option<(String, bool)>) -> Option<&'static str> {
+    let (dev, mirrored) = now.as_ref()?;
+    if *mirrored && !vd.mirrored {
+        Some("jetzt gespiegelt")
+    } else if !*mirrored && vd.mirrored {
+        Some("nicht mehr gespiegelt")
+    } else if !dev.eq_ignore_ascii_case(&vd.device_name) {
+        Some("Monitor neu angelegt")
+    } else {
+        None
+    }
+}
+
 /// Vom LayoutWatcher gesetzt: Anzeige-Aufbau geändert → Verbindung neu aufbauen
 /// (Monitor neu anhängen und Modus setzen wie beim Anstecken).
 static TOPOLOGY_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1442,10 +1488,9 @@ impl LayoutWatcher {
             let mut initial = None;
             let mut free = false;
             let mut waited = 0;
-            // Monitor-Handle und „gespiegelt“ beim Start; ändert sich das (Windows-Taste + P,
-            // Anordnung in den Anzeigeeinstellungen), wird neu verbunden
-            let mut topo_base: Option<(Option<u64>, bool)> = None;
-            let mut topo_last: Option<(Option<u64>, bool)> = None;
+            // Ausgang des Tablet-Monitors und „gespiegelt“; ändert sich das gegenüber dem
+            // Start der Verbindung (Windows-Taste + P), wird neu verbunden
+            let mut topo_last: Option<Option<(String, bool)>> = None;
             while !flag.load(Ordering::Relaxed) && !crate::state::shutdown() {
                 std::thread::sleep(Duration::from_millis(500));
                 waited += 1;
@@ -1454,30 +1499,16 @@ impl LayoutWatcher {
                 }
                 // Anzeige-Aufbau geändert (z. B. „Duplizieren“ ↔ „Erweitern“)? Erst
                 // übernehmen, wenn zwei Abfragen hintereinander gleich sind
-                let topo = (display::hmonitor_for(&vd.device_name), display::mirrored(&vd));
-                if topo_last == Some(topo) {
-                    match topo_base {
-                        None => topo_base = Some(topo),
-                        // nur solange der Monitor da ist – verschwindet er (Tablet
-                        // ausgeschaltet, „Nur PC-Bildschirm“), regelt das der übrige Ablauf
-                        Some(b) if b != topo && topo.0.is_some() => {
-                            crate::log!(
-                                "Anzeige-Aufbau in Windows geändert ({}) – Tablet wird neu verbunden",
-                                if topo.1 {
-                                    "jetzt gespiegelt"
-                                } else if b.1 {
-                                    "nicht mehr gespiegelt"
-                                } else {
-                                    "Monitor neu angelegt"
-                                }
-                            );
-                            topo_base = Some(topo);
-                            TOPOLOGY_CHANGED.store(true, Ordering::SeqCst);
+                let topo = topology();
+                if topo_last == Some(topo.clone()) {
+                    if let Some(why) = topology_change(&vd, &topo) {
+                        if !TOPOLOGY_CHANGED.swap(true, Ordering::SeqCst) {
+                            crate::log!("Anzeige-Aufbau in Windows geändert ({why}) – Tablet wird neu verbunden");
                             crate::state::request_reconnect();
                         }
-                        _ => {}
                     }
                 }
+                let mirrored_now = topo.as_ref().is_some_and(|t| t.1) || vd.mirrored;
                 topo_last = Some(topo);
                 let Some(p) = display::current_placement(&vd) else {
                     last = None;
@@ -1510,7 +1541,7 @@ impl LayoutWatcher {
                 // erst übernehmen, wenn zwei Abfragen hintereinander gleich sind; gespiegelt
                 // liegt das Tablet auf einem anderen Bildschirm – diese Lage nicht merken
                 if free
-                    && !topo.1
+                    && !mirrored_now
                     && last == Some(p)
                     && crate::config::current().display_position != Some(p)
                 {

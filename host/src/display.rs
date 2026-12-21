@@ -22,6 +22,9 @@ pub struct VirtualDisplay {
     pub device_name: String,
     pub description: String,
     pub attached: bool,
+    /// Windows spiegelt ihn („Duplizieren“): Der Monitor hängt dann am Ausgang eines
+    /// anderen Grafikchips (z. B. \\.\DISPLAY1 der Grafikkarte) neben dem PC-Bildschirm.
+    pub mirrored: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +76,13 @@ fn monitors_of(adapter: &[u16]) -> Vec<DISPLAY_DEVICEW> {
     v
 }
 
+/// Gespiegelt, wenn der Monitor des Treibers nicht an dessen eigenem Ausgang hängt,
+/// sondern an dem eines anderen Grafikchips – zusammen mit mindestens einem weiteren
+/// Monitor (dem PC-Bildschirm, den er spiegelt).
+fn is_mirror_output(found_via_monitor: bool, monitors_on_output: usize) -> bool {
+    found_via_monitor && monitors_on_output >= 2
+}
+
 /// Sucht den Monitor des Virtual Display Driver anhand der Textmuster.
 pub fn find_virtual_display(patterns: &[String]) -> Option<VirtualDisplay> {
     let pats: Vec<String> = patterns.iter().map(|p| p.to_lowercase()).collect();
@@ -88,20 +98,18 @@ pub fn find_virtual_display(patterns: &[String]) -> Option<VirtualDisplay> {
         if dl.contains("parsec") || dl.contains("steam") || dl.contains("spacedesk") {
             continue;
         }
-        let mut matched = hit(&desc) || hit(&from_wide(&a.DeviceID));
-        if !matched {
-            for m in monitors_of(&a.DeviceName) {
-                if hit(&from_wide(&m.DeviceString)) || hit(&from_wide(&m.DeviceID)) {
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if matched {
+        let own = hit(&desc) || hit(&from_wide(&a.DeviceID));
+        let monitors = monitors_of(&a.DeviceName);
+        let via_monitor = !own
+            && monitors
+                .iter()
+                .any(|m| hit(&from_wide(&m.DeviceString)) || hit(&from_wide(&m.DeviceID)));
+        if own || via_monitor {
             return Some(VirtualDisplay {
                 device_name: from_wide(&a.DeviceName),
                 description: desc,
                 attached: a.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0,
+                mirrored: is_mirror_output(via_monitor, monitors.len()),
             });
         }
     }
@@ -381,6 +389,9 @@ pub fn virtual_origin() -> (i32, i32) {
 /// Dann liegt er an derselben Stelle des Desktops wie dieser (erweitert überlappen sich
 /// Bildschirme nie).
 pub fn mirrored(d: &VirtualDisplay) -> bool {
+    if d.mirrored {
+        return true;
+    }
     let Some(me) = current_placement(d) else {
         return false;
     };
@@ -407,6 +418,7 @@ fn find_virtual_by_name(device: &str) -> Option<VirtualDisplay> {
                 device_name: name,
                 description: from_wide(&a.DeviceString),
                 attached: a.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0,
+                mirrored: false,
             });
         }
     }
@@ -418,7 +430,12 @@ fn find_virtual_by_name(device: &str) -> Option<VirtualDisplay> {
 pub fn wait_attached(d: &VirtualDisplay, timeout: std::time::Duration) -> VirtualDisplay {
     let end = std::time::Instant::now() + timeout;
     loop {
-        let cur = find_virtual_by_name(&d.device_name).unwrap_or_else(|| d.clone());
+        let cur = find_virtual_by_name(&d.device_name)
+            .map(|c| VirtualDisplay {
+                mirrored: d.mirrored,
+                ..c
+            })
+            .unwrap_or_else(|| d.clone());
         if cur.attached || std::time::Instant::now() > end {
             return cur;
         }
@@ -745,6 +762,16 @@ mod tests {
             wanted_position(Some(saved), 1920, 1200, &[MAIN]),
             Some((-1920, 240))
         );
+    }
+
+    #[test]
+    fn mirror_detected_by_output() {
+        // eigener Ausgang des Treibers (erweitert)
+        assert!(!is_mirror_output(false, 1));
+        // am Ausgang der Grafikkarte neben dem PC-Bildschirm (gespiegelt)
+        assert!(is_mirror_output(true, 2));
+        // nur über den Monitor gefunden, aber allein am Ausgang: nicht gespiegelt
+        assert!(!is_mirror_output(true, 1));
     }
 
     #[test]
