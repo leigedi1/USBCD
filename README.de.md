@@ -33,7 +33,7 @@ Sprache: Deutsch oder Englisch – Setup, Windows-Programm und Tablet-App richte
 
 ## Voraussetzungen
 
-* Windows 11 (64 Bit)
+* Windows 11 (64 Bit). Linux-Unterstützung ist geplant, einen Termin gibt es noch nicht.
 * Android-Tablet ab Android 8.0 und ein USB-C-Datenkabel – entwickelt und getestet mit dem Samsung Galaxy Tab S6 Lite
   (siehe [Getestete Tablets](#getestete-tablets)). Auch schwächere Tablets gehen: USBCD passt Auflösung und
   Bildrate an das an, was ihr Chip schafft.

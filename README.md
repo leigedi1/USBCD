@@ -32,7 +32,7 @@ Language: English or German – setup, Windows program and tablet app follow the
 
 ## Requirements
 
-* Windows 11 (64-bit)
+* Windows 11 (64-bit). Linux support is planned, but there is no date yet.
 * Android tablet with Android 8.0 or newer and a USB-C data cable – developed and tested with the Samsung Galaxy Tab S6 Lite
   (see [Tested tablets](#tested-tablets)). Weaker tablets work too: USBCD adapts resolution and frame rate to what
   their chip can handle.
