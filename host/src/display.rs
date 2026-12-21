@@ -377,6 +377,20 @@ pub fn virtual_origin() -> (i32, i32) {
     (x.min(0), y.min(0))
 }
 
+/// Spiegelt Windows den Tablet-Monitor mit einem anderen Bildschirm („Duplizieren“)?
+/// Dann liegt er an derselben Stelle des Desktops wie dieser (erweitert überlappen sich
+/// Bildschirme nie).
+pub fn mirrored(d: &VirtualDisplay) -> bool {
+    let Some(me) = current_placement(d) else {
+        return false;
+    };
+    overlaps_any(&me, &other_displays(&d.device_name))
+}
+
+fn overlaps_any(me: &Placement, others: &[Placement]) -> bool {
+    others.iter().any(|o| me.overlaps(o))
+}
+
 /// Aktuelle Lage des Tablet-Monitors (zum Merken).
 pub fn current_placement(d: &VirtualDisplay) -> Option<Placement> {
     find_virtual_by_name(&d.device_name)
@@ -731,6 +745,27 @@ mod tests {
             wanted_position(Some(saved), 1920, 1200, &[MAIN]),
             Some((-1920, 240))
         );
+    }
+
+    #[test]
+    fn mirror_detected_by_position() {
+        // gespiegelt: Tablet liegt wie der Hauptbildschirm bei 0,0
+        let mirror = Placement {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        assert!(overlaps_any(&mirror, &[MAIN]));
+        // erweitert: rechts daneben, nur Kante berührt
+        let beside = Placement {
+            x: MAIN.width as i32,
+            y: 0,
+            width: 2000,
+            height: 1200,
+        };
+        assert!(!overlaps_any(&beside, &[MAIN]));
+        assert!(!overlaps_any(&beside, &[]));
     }
 
     #[test]

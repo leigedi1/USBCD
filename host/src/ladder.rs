@@ -172,6 +172,31 @@ pub fn build(modes: &[DecoderMode], lim: &Limits) -> Vec<Step> {
     out
 }
 
+/// Bildrate für eine Übertragung in `size` mit dem Decoder der Stufe: Ist in Windows eine
+/// kleinere Auflösung gewählt, schafft der Decoder oft mehr Bilder als bei der Größe der
+/// Stufe (laut seinen Angaben im HELLO). Höchstens `target`, nie weniger als die Stufe.
+pub fn fps_for_size(modes: &[DecoderMode], step: &Step, size: (u32, u32), target: u32) -> u32 {
+    // Notnagel oder ältere App: Decoder unbekannt → wie bisher
+    if step.decoder.is_empty() {
+        return step.fps;
+    }
+    let best = modes
+        .iter()
+        .filter(|m| {
+            m.codec == step.codec
+                && m.decoder == step.decoder
+                && m.hw == step.hw
+                && m.width >= size.0
+                && m.height >= size.1
+                && m.fps.is_finite()
+                && m.fps > 0.0
+        })
+        .map(|m| m.fps.floor() as u32)
+        .max()
+        .unwrap_or(0);
+    best.min(target).max(step.fps)
+}
+
 /// Kantenlänge in festem Seitenverhältnis verkleinern (durch 8 teilbar).
 pub fn scaled(native: (u32, u32), factor: f32) -> (u32, u32) {
     let h = ((native.1 as f32 * factor) as u32 / 8 * 8).max(8);
@@ -268,6 +293,40 @@ mod tests {
             allow_avc: true,
             prefer_avc: false,
         }
+    }
+
+    #[test]
+    fn more_fps_at_smaller_windows_resolution() {
+        // Xiaomi Pad 7: 3200x2136 @ 144 Hz, Decoder schafft voll nur ~78 Bilder
+        let d = "c2.qti.hevc.decoder";
+        let modes = [
+            m("hevc", d, true, 3200, 2136, 77.9),
+            m("hevc", d, true, 2560, 1708, 118.0),
+            m("hevc", d, true, 1600, 1068, 210.0),
+            m("avc", "c2.qti.avc.decoder", true, 1600, 1068, 300.0),
+        ];
+        let step = Step {
+            codec: "hevc".into(),
+            decoder: d.into(),
+            hw: true,
+            width: 3200,
+            height: 2136,
+            fps: 77,
+        };
+        // volle Größe: wie die Stufe
+        assert_eq!(fps_for_size(&modes, &step, (3200, 2136), 144), 77);
+        // 80 %: was der Decoder bei mindestens dieser Größe schafft
+        assert_eq!(fps_for_size(&modes, &step, (2560, 1708), 144), 118);
+        // 50 %: bis zur Bildwiederholrate des Tablets (nicht mehr)
+        assert_eq!(fps_for_size(&modes, &step, (1600, 1068), 144), 144);
+        // Größe zwischen zwei Angaben: die nächstgrößere zählt
+        assert_eq!(fps_for_size(&modes, &step, (2000, 1336), 144), 118);
+        // anderer Codec/Decoder zählt nicht, nie unter der Stufe
+        let other = Step { decoder: "x".into(), ..step.clone() };
+        assert_eq!(fps_for_size(&modes, &other, (1600, 1068), 144), 77);
+        // Notnagel ohne Decoder: unverändert
+        let net = Step { decoder: String::new(), ..step };
+        assert_eq!(fps_for_size(&modes, &net, (1600, 1068), 144), 77);
     }
 
     fn sizes(v: &[Step]) -> Vec<(String, bool, u32, u32, u32)> {

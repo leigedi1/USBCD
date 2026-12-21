@@ -403,8 +403,12 @@ fn run_inner(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<()> 
     cleanup.display_on = true;
 
     let (vd, hmon) = attach_monitor(cfg, w, h, hz)?;
+    TOPOLOGY_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some((mw, mh, mhz)) = display::mode_of(&vd.device_name) {
         crate::log!("Windows-Modus des Tablet-Monitors: {mw}x{mh} @ {mhz} Hz");
+    }
+    if display::mirrored(&vd) {
+        mirrored_notice();
     }
     // in der Windows-Auflösung übertragen; ist sie kleiner, rechnet das Tablet hoch
     let (sw, sh) = stream_size(&vd.device_name, w, h, hz);
@@ -417,7 +421,7 @@ fn run_inner(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<()> 
     // Position merken, wenn der Nutzer den Monitor verschiebt
     let _layout = LayoutWatcher::start(vd.clone());
     // Touch/Stift vom Tablet annehmen, Laufzeit messen
-    let _input = InputReader::start(&sock, vd.clone())?;
+    let _input = InputReader::start(&sock, vd.clone(), (hello.width, hello.height))?;
     // Tablet-Display mit dem PC-Bildschirm aus- und einschalten
     let _power = PowerWatcher::start(adb, serial);
     let _active = ActiveDevice::set(adb, serial);
@@ -467,7 +471,6 @@ fn run_inner(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<()> 
     let step = steps[idx].clone();
     let gen: u32 = 1;
     let codec = codec_of(&step.codec);
-    let fps = step.fps;
     let (sw, sh) = {
         let c = cap_size((sw, sh), (step.width, step.height));
         if c != (sw, sh) {
@@ -479,6 +482,8 @@ fn run_inner(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<()> 
         }
         c
     };
+    let fps = stream_fps(cfg, &hello, &step, (sw, sh));
+    log_fps(&step, (sw, sh), fps);
     let bitrate = video::bitrate_for(cfg, sw, sh, fps, codec);
     crate::state::set_status(&format!(
         "{}: {name} · {sw}×{sh} · {fps} Hz",
@@ -607,6 +612,29 @@ fn connect(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<(TcpSt
         }
         r => r?,
     })
+}
+
+/// Windows spiegelt den Tablet-Monitor („Duplizieren“): Das ist erlaubt (manche wollen
+/// genau das), aber oft ungewollt – einmal darauf hinweisen, mit Knopf zum Erweitern.
+fn mirrored_notice() {
+    use crate::i18n::tr;
+    crate::log!("Windows spiegelt den Tablet-Monitor („Duplizieren“) – das Tablet zeigt dasselbe wie der PC-Bildschirm");
+    crate::notify::once_with(
+        "mirrored",
+        tr(
+            "Tablet zeigt eine Kopie des PC-Bildschirms",
+            "The tablet shows a copy of the PC screen",
+        ),
+        tr(
+            "Windows spiegelt die Anzeige („Duplizieren“). Für einen eigenen, zweiten Bildschirm: „Bildschirme erweitern“ – wie Windows-Taste + P → Erweitern.",
+            "Windows is mirroring the display (“Duplicate”). For a separate second screen: “Extend displays” – like Windows key + P → Extend.",
+        ),
+        Duration::from_secs(12 * 3600),
+        vec![(
+            tr("Bildschirme erweitern", "Extend displays").to_string(),
+            "extend".to_string(),
+        )],
+    );
 }
 
 /// Virtuellen Monitor finden, an den Desktop anhängen und auf den Modus des Tablets
@@ -812,7 +840,8 @@ impl Live {
             &self.cur,
             &ctx.vd.device_name,
             ctx.native,
-            (self.step.width, self.step.height),
+            ctx.hello,
+            &self.step,
         );
         Ok(())
     }
@@ -821,6 +850,11 @@ impl Live {
     /// Verbindung und Monitor anzufassen.
     fn restart(&mut self, ctx: &Ctx, sock: &mut TcpStream) -> Result<()> {
         let name = ctx.name;
+        // Anzeige-Aufbau in Windows geändert: wie nach kurzem Abziehen neu verbinden – dann
+        // wird der Monitor neu angehängt, sein Modus gesetzt und das neue Handle genutzt
+        if TOPOLOGY_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(Disconnected.into());
+        }
         // Tablet meldet: diese Stufe geht nicht → nächste
         if let Some(reason) = LINK.take_failure(self.gen) {
             let failed = self.step.label();
@@ -868,7 +902,8 @@ impl Live {
             &self.cur,
             &ctx.vd.device_name,
             ctx.native,
-            (self.step.width, self.step.height),
+            ctx.hello,
+            &self.step,
         );
         self.params.bitrate = video::bitrate_for(
             &self.cur,
@@ -1083,22 +1118,52 @@ fn resize(
     cfg: &Config,
     device: &str,
     tablet: (u32, u32, u32),
-    cap: (u32, u32),
+    hello: &Hello,
+    step: &Step,
 ) {
-    let (sw, sh) = cap_size(stream_size(device, tablet.0, tablet.1, tablet.2), cap);
+    let (sw, sh) = cap_size(
+        stream_size(device, tablet.0, tablet.1, tablet.2),
+        (step.width, step.height),
+    );
     params.native = is_native(device, sw, sh);
     params.pixel_exact = params.native && (sw, sh) == (tablet.0, tablet.1);
-    if (sw, sh) == (params.width, params.height) {
+    // Bildrate passend zur Größe (kleinere Windows-Auflösung → oft mehr Bilder möglich)
+    let fps = stream_fps(cfg, hello, step, (sw, sh));
+    if (sw, sh) == (params.width, params.height) && fps == params.fps {
         return;
     }
-    crate::log!(
-        "Auflösung des Tablet-Monitors: {sw}x{sh} (vorher {}x{})",
-        params.width,
-        params.height
-    );
+    if (sw, sh) != (params.width, params.height) {
+        crate::log!(
+            "Auflösung des Tablet-Monitors: {sw}x{sh} (vorher {}x{})",
+            params.width,
+            params.height
+        );
+    }
+    if fps != params.fps {
+        log_fps(step, (sw, sh), fps);
+    }
+    params.fps = fps;
     params.width = sw;
     params.height = sh;
     params.bitrate = video::bitrate_for(cfg, sw, sh, params.fps, params.codec);
+}
+
+/// Bildrate für eine Übertragung in `size` mit der Stufe `step`: was der Decoder bei
+/// dieser Größe schafft (höchstens Bildwiederholrate bzw. max_fps), nie weniger als die Stufe.
+fn stream_fps(cfg: &Config, hello: &Hello, step: &Step, size: (u32, u32)) -> u32 {
+    ladder::fps_for_size(&hello.modes, step, size, target_fps(cfg, hello))
+}
+
+/// Log-Zeile, wenn die Bildrate über der der Stufe liegt.
+fn log_fps(step: &Step, size: (u32, u32), fps: u32) {
+    if fps > step.fps {
+        crate::log!(
+            "Bildrate bei {}x{}: {fps} statt {} – der Decoder schafft bei dieser Größe mehr",
+            size.0,
+            size.1,
+            step.fps
+        );
+    }
 }
 
 /// Hat der Tablet-Monitor genau die Übertragungsgröße? (dann muss nichts skaliert werden)
@@ -1117,7 +1182,8 @@ struct InputReader {
 }
 
 impl InputReader {
-    fn start(sock: &TcpStream, vd: display::VirtualDisplay) -> Result<Self> {
+    /// `tablet`: Größe des Tablet-Displays (Touch/Stift auf den Bildbereich umrechnen).
+    fn start(sock: &TcpStream, vd: display::VirtualDisplay, tablet: (u32, u32)) -> Result<Self> {
         let mut rd = sock.try_clone().context("Video-Verbindung")?;
         let keep = sock.try_clone().context("Video-Verbindung")?;
         crate::camera::session_started();
@@ -1161,7 +1227,7 @@ impl InputReader {
                                     crate::input::pressure_curve(pen.pressure, c.pen_pressure);
                             }
                             let inj = injector
-                                .get_or_insert_with(|| crate::input::Injector::new(vd.clone()));
+                                .get_or_insert_with(|| crate::input::Injector::new(vd.clone(), tablet));
                             inj.set_button_mode(c.pen_button);
                             inj.handle(ev);
                         }
@@ -1351,6 +1417,10 @@ impl Drop for PowerWatcher {
 
 /// Merkt sich während der Verbindung, wo der Tablet-Monitor in Windows liegt, damit
 /// er beim nächsten Anstecken (auch nach einem Neustart) wieder dort erscheint.
+/// Vom LayoutWatcher gesetzt: Anzeige-Aufbau geändert → Verbindung neu aufbauen
+/// (Monitor neu anhängen und Modus setzen wie beim Anstecken).
+static TOPOLOGY_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct LayoutWatcher {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1371,12 +1441,35 @@ impl LayoutWatcher {
             let mut initial = None;
             let mut free = false;
             let mut waited = 0;
+            // Monitor-Handle und „gespiegelt“ beim Start; ändert sich das (Windows-Taste + P,
+            // Anordnung in den Anzeigeeinstellungen), wird neu verbunden
+            let mut topo_base: Option<(Option<u64>, bool)> = None;
+            let mut topo_last: Option<(Option<u64>, bool)> = None;
             while !flag.load(Ordering::Relaxed) && !crate::state::shutdown() {
                 std::thread::sleep(Duration::from_millis(500));
                 waited += 1;
                 if waited < 10 || waited % 4 != 0 {
                     continue;
                 }
+                // Anzeige-Aufbau geändert (z. B. „Duplizieren“ ↔ „Erweitern“)? Erst
+                // übernehmen, wenn zwei Abfragen hintereinander gleich sind
+                let topo = (display::hmonitor_for(&vd.device_name), display::mirrored(&vd));
+                if topo_last == Some(topo) {
+                    match topo_base {
+                        None => topo_base = Some(topo),
+                        Some(b) if b != topo => {
+                            crate::log!(
+                                "Anzeige-Aufbau in Windows geändert ({}) – Tablet wird neu verbunden",
+                                if topo.1 { "jetzt gespiegelt" } else if b.1 { "nicht mehr gespiegelt" } else { "Monitor neu angelegt" }
+                            );
+                            topo_base = Some(topo);
+                            TOPOLOGY_CHANGED.store(true, Ordering::SeqCst);
+                            crate::state::request_reconnect();
+                        }
+                        _ => {}
+                    }
+                }
+                topo_last = Some(topo);
                 let Some(p) = display::current_placement(&vd) else {
                     last = None;
                     continue;
@@ -1405,8 +1498,13 @@ impl LayoutWatcher {
                         _ => {}
                     }
                 }
-                // erst übernehmen, wenn zwei Abfragen hintereinander gleich sind
-                if free && last == Some(p) && crate::config::current().display_position != Some(p) {
+                // erst übernehmen, wenn zwei Abfragen hintereinander gleich sind; gespiegelt
+                // liegt das Tablet auf einem anderen Bildschirm – diese Lage nicht merken
+                if free
+                    && !topo.1
+                    && last == Some(p)
+                    && crate::config::current().display_position != Some(p)
+                {
                     if flag.load(Ordering::Relaxed) {
                         break;
                     }

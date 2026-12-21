@@ -16,7 +16,12 @@ When you unplug the tablet, the monitor disappears again.
 
 Windows display settings also offer smaller resolutions in the tablet's aspect ratio (Tab S6 Lite: 1600 × 960,
 1280 × 768, 1000 × 600). They are transmitted at that size and upscaled by the tablet – easier on weaker PCs.
-For larger text, scaling stays the sharper choice.
+If the tablet's decoder can't reach the full refresh rate at full resolution (e.g. Xiaomi Pad 7 at 144 Hz), a smaller
+resolution also gives more frames per second. For larger text, scaling stays the sharper choice.
+
+If Windows mirrors the display (“Duplicate”), the tablet shows the same picture as the PC screen. If that screen has a
+different aspect ratio, a black border remains on the tablet; touch and pen still hit the right spot. For a separate
+second screen: Windows key + P → *Extend*.
 
 <p align="center">
   <img src="docs/usbcd-connect.gif" width="100%" alt="Plugging in the tablet: Windows reports it as connected and a window is dragged onto the tablet screen">

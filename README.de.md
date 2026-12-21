@@ -16,7 +16,13 @@ Beim Abziehen verschwindet der Monitor wieder.
 
 In den Windows-Anzeigeeinstellungen stehen zusätzlich kleinere Auflösungen im Seitenverhältnis des Tablets
 (beim Tab S6 Lite 1600 × 960, 1280 × 768, 1000 × 600). Sie werden in dieser Größe übertragen und erst vom Tablet
-hochgerechnet – das entlastet schwächere PCs. Für größere Schrift bleibt die Skalierung die schärfere Wahl.
+hochgerechnet – das entlastet schwächere PCs. Schafft der Decoder des Tablets bei voller Auflösung nicht die volle
+Bildwiederholrate (z. B. Xiaomi Pad 7 mit 144 Hz), bringt eine kleinere Auflösung auch mehr Bilder pro Sekunde.
+Für größere Schrift bleibt die Skalierung die schärfere Wahl.
+
+Spiegelt Windows die Anzeige („Duplizieren“), zeigt das Tablet dasselbe wie der PC-Bildschirm. Hat dieser ein anderes
+Seitenverhältnis, bleibt auf dem Tablet ein schwarzer Rand; Touch und Stift treffen trotzdem genau. Für einen eigenen,
+zweiten Bildschirm: Windows-Taste + P → *Erweitern*.
 
 <p align="center">
   <img src="docs/usbcd-connect.gif" width="100%" alt="Tablet anstecken: Windows meldet es als verbunden, ein Fenster wird auf den Tablet-Bildschirm gezogen">

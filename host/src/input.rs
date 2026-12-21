@@ -330,8 +330,40 @@ fn device_type(t: i32) -> &'static str {
     }
 }
 
+/// Liegt das Bild der Gegenstelle in der linken oberen Ecke (FFmpeg gfxcapture,
+/// resize_mode=scale_aspect, setzt den Bildbereich nicht mittig) oder mittig?
+const PICTURE_CENTERED: bool = false;
+
+/// Hat die Windows-Auflösung ein anderes Seitenverhältnis als das Tablet (z. B. beim
+/// Spiegeln eines 16:9-Bildschirms), zeigt das Tablet das Bild mit schwarzem Rand. Dann
+/// gehört nur ein Teil der Tablet-Fläche zum Bild: Tablet-Koordinate (0..65535) auf
+/// diesen Bildbereich umrechnen. Berührungen im Rand landen am nächsten Bildrand.
+/// `tablet` und `monitor` sind Größen in Pixeln (Seitenverhältnis zählt).
+pub fn fit_to_picture(x: u16, y: u16, tablet: (u32, u32), monitor: (u32, u32), centered: bool) -> (u16, u16) {
+    let (tw, th) = (tablet.0 as f64, tablet.1 as f64);
+    let (mw, mh) = (monitor.0 as f64, monitor.1 as f64);
+    if tw <= 0.0 || th <= 0.0 || mw <= 0.0 || mh <= 0.0 {
+        return (x, y);
+    }
+    // Anteil der Tablet-Fläche, den das Bild einnimmt (eine Seite ist immer 1)
+    let scale = (tw / mw).min(th / mh);
+    let (fw, fh) = (mw * scale / tw, mh * scale / th);
+    // weniger als ein halbes Prozent Unterschied: Rundung (durch 8 teilbare Größen)
+    if fw > 0.995 && fh > 0.995 {
+        return (x, y);
+    }
+    let fit = |v: u16, f: f64| {
+        let start = if centered { (1.0 - f) / 2.0 } else { 0.0 };
+        let rel = (v as f64 / 65535.0 - start) / f;
+        (rel.clamp(0.0, 1.0) * 65535.0).round() as u16
+    };
+    (fit(x, fw), fit(y, fh))
+}
+
 pub struct Injector {
     vd: VirtualDisplay,
+    /// Größe des Tablet-Displays (für den Bildbereich, siehe `fit_to_picture`)
+    tablet: (u32, u32),
     pen_dev: HSYNTHETICPOINTERDEVICE,
     touch_dev: HSYNTHETICPOINTERDEVICE,
     area: Option<Placement>,
@@ -345,7 +377,7 @@ pub struct Injector {
 }
 
 impl Injector {
-    pub fn new(vd: VirtualDisplay) -> Self {
+    pub fn new(vd: VirtualDisplay, tablet: (u32, u32)) -> Self {
         let (pen_dev, touch_dev) = unsafe {
             (
                 CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT),
@@ -363,6 +395,7 @@ impl Injector {
         }
         Injector {
             vd,
+            tablet,
             pen_dev,
             touch_dev,
             area: None,
@@ -400,6 +433,16 @@ impl Injector {
                         a.x,
                         a.y
                     );
+                    let (w, h) = (a.width, a.height);
+                    if fit_to_picture(65535, 65535, self.tablet, (w, h), PICTURE_CENTERED) != (65535, 65535)
+                        || fit_to_picture(0, 0, self.tablet, (w, h), PICTURE_CENTERED) != (0, 0)
+                    {
+                        crate::log!(
+                            "Touch/Stift: Windows-Auflösung {w}x{h} passt nicht zum Seitenverhältnis des Tablets ({}x{}) – Bild mit Rand, Eingaben werden auf den Bildbereich umgerechnet",
+                            self.tablet.0,
+                            self.tablet.1
+                        );
+                    }
                 }
             }
             self.area = next;
@@ -408,7 +451,17 @@ impl Injector {
         self.area
     }
 
-    pub fn handle(&mut self, ev: Event) {
+    pub fn handle(&mut self, mut ev: Event) {
+        // Bild mit Rand (anderes Seitenverhältnis in Windows): auf den Bildbereich umrechnen
+        if let Some(a) = self.area() {
+            let fit = |x: &mut u16, y: &mut u16| {
+                (*x, *y) = fit_to_picture(*x, *y, self.tablet, (a.width, a.height), PICTURE_CENTERED);
+            };
+            match &mut ev {
+                Event::Pen(p) => fit(&mut p.x, &mut p.y),
+                Event::Touch(v) => v.iter_mut().for_each(|t| fit(&mut t.x, &mut t.y)),
+            }
+        }
         match ev {
             Event::Pen(p) => self.pen(p),
             Event::Touch(t) => self.touch(t),
@@ -800,6 +853,37 @@ mod tests {
         assert_eq!((p.x, p.y), (-2000, 120));
         let p = map(65535, 65535, &a);
         assert_eq!((p.x, p.y), (-1, 1319));
+    }
+
+    #[test]
+    fn picture_with_border() {
+        let tab = (2560, 1600);
+        // gleiches Seitenverhältnis (auch kleinere Windows-Auflösung): unverändert
+        assert_eq!(fit_to_picture(1234, 4321, tab, (2560, 1600), false), (1234, 4321));
+        assert_eq!(fit_to_picture(1234, 4321, tab, (2048, 1280), false), (1234, 4321));
+        // durch 8 teilbare Größen weichen minimal ab – zählt nicht als Rand
+        assert_eq!(fit_to_picture(1234, 4321, (2000, 1200), (1600, 962), false), (1234, 4321));
+        // gespiegelter 16:9-Bildschirm: Bild 2560x1440 oben, unten 160 px Rand
+        let m = (1920, 1080);
+        assert_eq!(fit_to_picture(0, 0, tab, m, false), (0, 0));
+        assert_eq!(fit_to_picture(65535, 0, tab, m, false), (65535, 0));
+        // Unterkante des Bildes (1440/1600 der Höhe) = unterste Bildzeile
+        let bottom = (65535.0 * 1440.0 / 1600.0) as u16;
+        assert!(fit_to_picture(0, bottom, tab, m, false).1 >= 65534);
+        // im Rand: am Bildrand festhalten
+        assert_eq!(fit_to_picture(0, 65535, tab, m, false).1, 65535);
+        // Mitte des Bildes
+        let mid = (65535.0 * 720.0 / 1600.0) as u16;
+        assert!((fit_to_picture(0, mid, tab, m, false).1 as i32 - 32767).abs() < 40);
+        // mittig ausgerichtet: oben und unten je 80 px Rand
+        let top = (65535.0 * 80.0 / 1600.0) as u16;
+        assert_eq!(fit_to_picture(0, top, tab, m, true).1, 0);
+        assert_eq!(fit_to_picture(0, 0, tab, m, true).1, 0);
+        // Hochformat in Windows, Tablet quer: Bild links, rechts Rand
+        let (x, y) = fit_to_picture(65535, 65535, tab, (1600, 2560), false);
+        assert_eq!((x, y), (65535, 65535));
+        let edge = (65535.0 * 1000.0 / 2560.0) as u16; // 1600*1600/2560 = 1000 px breit
+        assert!(fit_to_picture(edge, 0, tab, (1600, 2560), false).0 >= 65530);
     }
 
     #[test]
