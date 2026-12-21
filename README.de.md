@@ -22,7 +22,8 @@ Für größere Schrift bleibt die Skalierung die schärfere Wahl.
 
 Spiegelt Windows die Anzeige („Duplizieren“), zeigt das Tablet dasselbe wie der PC-Bildschirm. Hat dieser ein anderes
 Seitenverhältnis, bleibt auf dem Tablet ein schwarzer Rand; Touch und Stift treffen trotzdem genau. Für einen eigenen,
-zweiten Bildschirm: Windows-Taste + P → *Erweitern*.
+zweiten Bildschirm: Windows-Taste + P → *Erweitern*. Mit *Nur PC-Bildschirm* geht das Tablet-Display aus, bis
+Windows den Tablet-Monitor wieder anzeigt.
 
 <p align="center">
   <img src="docs/usbcd-connect.gif" width="100%" alt="Tablet anstecken: Windows meldet es als verbunden, ein Fenster wird auf den Tablet-Bildschirm gezogen">

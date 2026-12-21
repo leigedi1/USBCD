@@ -21,7 +21,8 @@ resolution also gives more frames per second. For larger text, scaling stays the
 
 If Windows mirrors the display (“Duplicate”), the tablet shows the same picture as the PC screen. If that screen has a
 different aspect ratio, a black border remains on the tablet; touch and pen still hit the right spot. For a separate
-second screen: Windows key + P → *Extend*.
+second screen: Windows key + P → *Extend*. With *PC screen only*, the tablet display turns off until Windows shows
+the tablet monitor again.
 
 <p align="center">
   <img src="docs/usbcd-connect.gif" width="100%" alt="Plugging in the tablet: Windows reports it as connected and a window is dragged onto the tablet screen">
