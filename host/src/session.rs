@@ -1415,12 +1415,13 @@ impl Drop for PowerWatcher {
     }
 }
 
-/// Merkt sich während der Verbindung, wo der Tablet-Monitor in Windows liegt, damit
-/// er beim nächsten Anstecken (auch nach einem Neustart) wieder dort erscheint.
 /// Vom LayoutWatcher gesetzt: Anzeige-Aufbau geändert → Verbindung neu aufbauen
 /// (Monitor neu anhängen und Modus setzen wie beim Anstecken).
 static TOPOLOGY_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Merkt sich während der Verbindung, wo der Tablet-Monitor in Windows liegt, damit
+/// er beim nächsten Anstecken (auch nach einem Neustart) wieder dort erscheint.
+/// Bemerkt außerdem einen geänderten Anzeige-Aufbau (siehe `TOPOLOGY_CHANGED`).
 struct LayoutWatcher {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1457,10 +1458,18 @@ impl LayoutWatcher {
                 if topo_last == Some(topo) {
                     match topo_base {
                         None => topo_base = Some(topo),
-                        Some(b) if b != topo => {
+                        // nur solange der Monitor da ist – verschwindet er (Tablet
+                        // ausgeschaltet, „Nur PC-Bildschirm“), regelt das der übrige Ablauf
+                        Some(b) if b != topo && topo.0.is_some() => {
                             crate::log!(
                                 "Anzeige-Aufbau in Windows geändert ({}) – Tablet wird neu verbunden",
-                                if topo.1 { "jetzt gespiegelt" } else if b.1 { "nicht mehr gespiegelt" } else { "Monitor neu angelegt" }
+                                if topo.1 {
+                                    "jetzt gespiegelt"
+                                } else if b.1 {
+                                    "nicht mehr gespiegelt"
+                                } else {
+                                    "Monitor neu angelegt"
+                                }
                             );
                             topo_base = Some(topo);
                             TOPOLOGY_CHANGED.store(true, Ordering::SeqCst);
