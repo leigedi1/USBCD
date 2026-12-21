@@ -592,7 +592,15 @@ fn run_inner(cfg: &Config, adb: &Adb, serial: &str, launch: bool) -> Result<()> 
         }
         let started = Instant::now();
         match video::stream(&live.cur, &live.params, &mut sock)? {
-            StreamEnd::EncoderExited => live.encoder_exited(&ctx, started)?,
+            StreamEnd::EncoderExited => {
+                // „Nur PC-Bildschirm“ (Windows-Taste + P): Tablet-Bild aus, bis Windows den
+                // Tablet-Monitor wieder anzeigt – nicht von selbst wieder erweitern
+                std::thread::sleep(Duration::from_millis(300));
+                if detached_by_windows() {
+                    wait_detached(adb, serial, &mut sock)?;
+                }
+                live.encoder_exited(&ctx, started)?
+            }
             StreamEnd::Restart => live.restart(&ctx, &mut sock)?,
         }
     }
@@ -1467,6 +1475,53 @@ impl Drop for PowerWatcher {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Hat Windows den Tablet-Monitor während der Verbindung abgehängt („Nur PC-Bildschirm“)?
+/// Er ist dann noch da, aber nicht Teil des Desktops.
+fn detached_by_windows() -> bool {
+    display::find_virtual_display(&crate::config::current().display_match)
+        .is_some_and(|d| !d.attached && !d.mirrored)
+}
+
+/// „Nur PC-Bildschirm“: Das Tablet-Display geht aus, die Verbindung bleibt (Ping, damit
+/// die App sie hält). Zeigt Windows den Tablet-Monitor wieder an (Erweitern oder
+/// Duplizieren), geht das Display an und es wird neu verbunden. Endet immer mit Err.
+fn wait_detached(adb: &Adb, serial: &str, sock: &mut TcpStream) -> Result<()> {
+    crate::log!(
+        "Windows zeigt nur den PC-Bildschirm – Tablet-Bild aus, bis der Tablet-Monitor wieder angezeigt wird (Windows-Taste + P)"
+    );
+    let key = |k: &str| {
+        if let Err(e) = adb.on(serial, &["shell", "input", "keyevent", k]) {
+            crate::log!("Tablet-Display schalten: {e:#}");
+        }
+    };
+    key("KEYCODE_SLEEP");
+    let mut last_ping = Instant::now();
+    let end: anyhow::Error = loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if crate::state::shutdown() || crate::state::take_end_session() {
+            break Disconnected.into();
+        }
+        if crate::state::paused() {
+            // „Tablet ausschalten“: Display bleibt aus
+            return Err(Paused.into());
+        }
+        if last_ping.elapsed() >= Duration::from_secs(1) {
+            last_ping = Instant::now();
+            if crate::video::send_ping(sock).is_err() {
+                break Disconnected.into();
+            }
+        }
+        if !detached_by_windows() {
+            crate::log!("Tablet-Monitor wird wieder angezeigt – Tablet wird neu verbunden");
+            break Disconnected.into();
+        }
+    };
+    if !crate::state::shutdown() {
+        key("KEYCODE_WAKEUP");
+    }
+    Err(end)
 }
 
 /// Wo hängt der Tablet-Monitor jetzt: (Ausgang, gespiegelt); None = gerade nicht zu finden.

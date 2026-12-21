@@ -374,7 +374,7 @@ pub fn on_pong(payload: &[u8]) {
     }
 }
 
-fn send_ping(sock: &mut TcpStream) -> std::io::Result<()> {
+pub fn send_ping(sock: &mut TcpStream) -> std::io::Result<()> {
     let mut p = Vec::with_capacity(12);
     p.extend_from_slice(&clock_ns().to_be_bytes());
     p.extend_from_slice(
