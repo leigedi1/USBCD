@@ -272,6 +272,64 @@ pub fn map(x: u16, y: u16, a: &Placement) -> POINT {
     }
 }
 
+/// Was Windows selbst an Touch-/Stift-Hardware meldet (für die Touch-Option: Erkennt
+/// Windows durch unsere synthetischen Geräte einen Touch-Bildschirm?).
+fn windows_view() -> String {
+    use windows_sys::Win32::UI::Controls::POINTER_DEVICE_INFO;
+    use windows_sys::Win32::UI::Input::Pointer::GetPointerDevices;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_DIGITIZER, SM_MAXIMUMTOUCHES,
+    };
+    let (bits, max) = unsafe { (GetSystemMetrics(SM_DIGITIZER), GetSystemMetrics(SM_MAXIMUMTOUCHES)) };
+    let mut n = 0u32;
+    let mut devices = Vec::new();
+    if unsafe { GetPointerDevices(&mut n, std::ptr::null_mut()) } != 0 && n > 0 {
+        let mut v: Vec<POINTER_DEVICE_INFO> = vec![unsafe { std::mem::zeroed() }; n as usize];
+        if unsafe { GetPointerDevices(&mut n, v.as_mut_ptr()) } != 0 {
+            v.truncate(n as usize);
+            for d in &v {
+                let len = d.productString.iter().position(|&c| c == 0).unwrap_or(0);
+                let name = String::from_utf16_lossy(&d.productString[..len]);
+                devices.push(format!(
+                    "{} „{}“ ({} Kontakte)",
+                    device_type(d.pointerDeviceType),
+                    name.trim(),
+                    d.maxActiveContacts
+                ));
+            }
+        }
+    }
+    let list = if devices.is_empty() { "keine".to_string() } else { devices.join(", ") };
+    format!("Digitizer: {}, max. {max} Finger; Zeigergeräte: {list}", digitizer_text(bits))
+}
+
+fn digitizer_text(bits: i32) -> String {
+    const NAMES: [(i32, &str); 6] = [
+        (0x01, "Touch eingebaut"),
+        (0x02, "Touch extern"),
+        (0x04, "Stift eingebaut"),
+        (0x08, "Stift extern"),
+        (0x40, "Mehrfinger"),
+        (0x80, "bereit"),
+    ];
+    let parts: Vec<&str> = NAMES.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
+    if parts.is_empty() {
+        "keiner".to_string()
+    } else {
+        parts.join(" + ")
+    }
+}
+
+fn device_type(t: i32) -> &'static str {
+    match t {
+        1 => "Stift (eingebaut)",
+        2 => "Stift (extern)",
+        3 => "Touch",
+        4 => "Touchpad",
+        _ => "Gerät",
+    }
+}
+
 pub struct Injector {
     vd: VirtualDisplay,
     pen_dev: HSYNTHETICPOINTERDEVICE,
@@ -301,6 +359,7 @@ impl Injector {
             );
         } else {
             crate::log!("Touch/Stift: Eingabe vom Tablet aktiv");
+            crate::log!("Touch/Stift: Windows sieht {}", windows_view());
         }
         Injector {
             vd,
@@ -741,6 +800,13 @@ mod tests {
         assert_eq!((p.x, p.y), (-2000, 120));
         let p = map(65535, 65535, &a);
         assert_eq!((p.x, p.y), (-1, 1319));
+    }
+
+    #[test]
+    fn digitizer_bits_readable() {
+        assert_eq!(digitizer_text(0), "keiner");
+        assert_eq!(digitizer_text(0xC1), "Touch eingebaut + Mehrfinger + bereit");
+        assert_eq!(digitizer_text(0x0A), "Touch extern + Stift extern");
     }
 
     #[test]
