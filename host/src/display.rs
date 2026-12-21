@@ -522,6 +522,30 @@ pub fn set_mode(
     Ok(())
 }
 
+/// Nur die Auflösung eines Ausgangs ändern (Bildrate und Lage wählt Windows) – für den
+/// gespiegelten Fall, siehe vdd::mirror_fix.
+pub fn set_resolution(device: &str, w: u32, h: u32) -> Result<()> {
+    unsafe {
+        let name = wide(device);
+        let mut dm: DEVMODEW = zeroed();
+        dm.dmSize = size_of::<DEVMODEW>() as u16;
+        dm.dmPelsWidth = w;
+        dm.dmPelsHeight = h;
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        let r = ChangeDisplaySettingsExW(
+            name.as_ptr(),
+            &dm,
+            std::ptr::null_mut(),
+            CDS_UPDATEREGISTRY,
+            null(),
+        );
+        if r != DISP_CHANGE_SUCCESSFUL {
+            bail!("ChangeDisplaySettingsEx({device}, {w}x{h}) = {r}");
+        }
+    }
+    Ok(())
+}
+
 unsafe extern "system" fn monitor_cb(hm: HMONITOR, _hdc: HDC, _r: *mut RECT, lp: LPARAM) -> BOOL {
     let v = &mut *(lp as *mut Vec<(HMONITOR, String, RECT)>);
     let mut mi: MONITORINFOEXW = zeroed();

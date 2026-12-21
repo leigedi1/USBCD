@@ -73,6 +73,18 @@ pub fn mirror_mode(w: u32, h: u32, hz: u32, pc: Option<(u32, u32)>) -> Option<(u
     (!same_aspect && mode_ok(pw, ph, 60) && !offered_modes(w, h, hz).contains(&m)).then_some(m)
 }
 
+/// Gespiegelt: Steht der gemeinsame Ausgang auf einer Auflösung im Seitenverhältnis des
+/// Tablets (bis 0.6.28 hat USBCD das selbst eingestellt, Windows merkt es sich), hat der
+/// PC-Bildschirm schwarze Balken → zurück auf seine eigene Auflösung `pc`. Eine anders
+/// gewählte Auflösung bleibt.
+pub fn mirror_fix(current: (u32, u32), w: u32, h: u32, hz: u32, pc: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    let pc = pc?;
+    let tablet_mode = offered_modes(w, h, hz)
+        .iter()
+        .any(|&(mw, mh, _)| (mw, mh) == current);
+    (tablet_mode && pc != current && mirror_mode(w, h, hz, Some(pc)).is_some()).then_some(pc)
+}
+
 /// Setzt eine Option im Abschnitt `<options>` (dort liest der Treiber `CustomEdid`).
 /// Fehlt sie, kommt sie an den Anfang von `<options>`; fehlt auch das, wird es angelegt.
 fn set_option(xml: &str, tag: &str, value: &str) -> String {
@@ -333,6 +345,20 @@ mod tests {
         assert!(x.find("<width>2000</width>").unwrap() < x.find("<width>2560</width>").unwrap());
         let y = patch_settings(SAMPLE, 2000, 1200, 60, false, None);
         assert!(!y.contains("<width>2560</width>"));
+    }
+
+    #[test]
+    fn fixes_mirror_resolution_set_by_old_version() {
+        let pc = Some((2560, 1440));
+        // gemeinsamer Ausgang auf Tablet-Auflösung: zurück auf die des PCs
+        assert_eq!(mirror_fix((2000, 1200), 2000, 1200, 60, pc), Some((2560, 1440)));
+        assert_eq!(mirror_fix((1600, 960), 2000, 1200, 60, pc), Some((2560, 1440)));
+        // schon richtig oder bewusst anders gewählt: nichts tun
+        assert_eq!(mirror_fix((2560, 1440), 2000, 1200, 60, pc), None);
+        assert_eq!(mirror_fix((1920, 1080), 2000, 1200, 60, pc), None);
+        // PC-Auflösung unbekannt oder im Seitenverhältnis des Tablets: nichts tun
+        assert_eq!(mirror_fix((2000, 1200), 2000, 1200, 60, None), None);
+        assert_eq!(mirror_fix((2000, 1200), 2000, 1200, 60, Some((1920, 1152))), None);
     }
 
     #[test]

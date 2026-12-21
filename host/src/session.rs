@@ -703,6 +703,18 @@ fn attach_monitor(cfg: &Config, w: u32, h: u32, hz: u32) -> Result<(display::Vir
             "Tablet-Monitor wird gespiegelt (an {}) – Auflösung und Lage bleiben, wie Windows sie gewählt hat",
             vd.device_name
         );
+        // … außer es ist noch die Tablet-Auflösung, die ältere Versionen dort eingestellt
+        // haben: dann bekäme der PC-Bildschirm Balken
+        if let Some((cw, ch, _)) = display::mode_of(&vd.device_name) {
+            if let Some((pw, ph)) = crate::vdd::mirror_fix((cw, ch), w, h, hz, pc_resolution(cfg)) {
+                match display::set_resolution(&vd.device_name, pw, ph) {
+                    Ok(()) => crate::log!(
+                        "Gespiegelt in {cw}x{ch} (Seitenverhältnis des Tablets, PC-Bildschirm mit Balken) – auf die Auflösung des PC-Bildschirms {pw}x{ph} gestellt"
+                    ),
+                    Err(e) => crate::log!("Auflösung beim Spiegeln anpassen: {e:#}"),
+                }
+            }
+        }
     }
     // Eine in Windows gewählte kleinere Auflösung im Seitenverhältnis des Tablets bleibt
     // (Windows merkt sie sich), sonst die des Tablets
