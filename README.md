@@ -44,6 +44,7 @@ Language: English or German – setup, Windows program and tablet app follow the
 |---|---|---|
 | Samsung Galaxy Tab S6 Lite | SM-P620 | everything works (picture, touch, S Pen with pressure and side button, sound, volume keys, webcam) |
 | Samsung Galaxy Tab S9 | SM-X710 | everything works, picture at 2560×1600 and 120 Hz (user report) |
+| Xiaomi Pad 7 | 2410CRP4CG | picture at 3200×2136, touch, sound, volume keys and webcam work; pen not tested (user report) |
 
 USBCD only uses the usual Android interfaces, so it should run on other tablets too. Most of them haven't been
 tried yet, though.
@@ -90,7 +91,7 @@ may still be able to do it. Found a mistake? Please open an issue.
 |---|---|---|---|---|---|---|
 | **Price** | free, open source (GPL-3.0) | [paid, 3-day free trial](https://superdisplay.app/#:~:text=3%2Dday%20trial) | [free for private use, license for businesses](https://www.spacedesk.net/#:~:text=Commercial%20Business%20License) | [subscription, from $2.99/month (yearly)](https://www.duetdisplay.com/inapp/android-pricing) | [free, open source (AGPL-3.0)](https://www.deskreen.com#:~:text=open%20source%20and%20free%20to%20use); Pro version | [feature of Galaxy Tabs](https://www.samsung.com/ae/support/mobile-devices/extend-your-pc-screen-to-your-galaxy-tablet/) |
 | **Windows** | 11 | [10](https://play.google.com/store/apps/details?id=com.kelocube.mirrorclient#:~:text=Windows%2010) | [8.1, 10, 11](https://apps.apple.com/us/app/-/id1069217220#:~:text=Windows%2011%2C%20Windows%2010%20or%20Windows%208.1) | [Windows and Mac](https://www.duetdisplay.com/inapp/android-pricing#:~:text=Works%20with%20Windows%20and%20Mac) | [Windows, macOS, Linux](https://github.com/pavlobu/deskreen#:~:text=MacOS%2C%20Windows%20and%20Linux) | [10 from 2004 with Wireless Display](https://www.samsung.com/ae/support/mobile-devices/extend-your-pc-screen-to-your-galaxy-tablet/#:~:text=Wireless%20Display) |
-| **Tablet** | Android 8+ (tested: Galaxy Tab S6 Lite, Tab S9) | [Android](https://play.google.com/store/apps/details?id=com.kelocube.mirrorclient) | [Android, iPad, iPhone](https://apps.apple.com/us/app/-/id1069217220#:~:text=iPad%2C%20iPhone) | [Android, iPad, iPhone](https://www.duetdisplay.com/inapp/android-pricing#:~:text=iPad%2C%20iPhone%20or%20Android) | [any device with a browser](https://github.com/pavlobu/deskreen#:~:text=any%20device%20with%20a%20web%20browser) | [Galaxy Tab S7 and newer](https://www.samsung.com/ae/support/mobile-devices/extend-your-pc-screen-to-your-galaxy-tablet/#:~:text=Galaxy%20Tab%20S7) |
+| **Tablet** | Android 8+ (tested: Galaxy Tab S6 Lite, Tab S9, Xiaomi Pad 7) | [Android](https://play.google.com/store/apps/details?id=com.kelocube.mirrorclient) | [Android, iPad, iPhone](https://apps.apple.com/us/app/-/id1069217220#:~:text=iPad%2C%20iPhone) | [Android, iPad, iPhone](https://www.duetdisplay.com/inapp/android-pricing#:~:text=iPad%2C%20iPhone%20or%20Android) | [any device with a browser](https://github.com/pavlobu/deskreen#:~:text=any%20device%20with%20a%20web%20browser) | [Galaxy Tab S7 and newer](https://www.samsung.com/ae/support/mobile-devices/extend-your-pc-screen-to-your-galaxy-tablet/#:~:text=Galaxy%20Tab%20S7) |
 | **Connection** | USB only | [USB or Wi-Fi](https://play.google.com/store/apps/details?id=com.kelocube.mirrorclient#:~:text=via%20USB%20or%20Wi%2DFi) | [USB, Wi-Fi, LAN](https://www.spacedesk.net/#:~:text=USB%20link%2C%20WiFi%20and%20LAN) | [USB; Wi-Fi with the Air plan](https://www.duetdisplay.com/inapp/android-pricing#:~:text=wired%20or%20wireless%20second%20display) | [Wi-Fi](https://www.deskreen.com#:~:text=share%20screen%20video%20over%20WiFi) | [Wi-Fi (Wireless Display)](https://www.samsung.com/ae/support/mobile-devices/extend-your-pc-screen-to-your-galaxy-tablet/#:~:text=Wireless%20Display) |
 | **Touch** | yes | ? | [yes](https://www.spacedesk.net/#:~:text=touchscreen%20%2F%20touchpad) | [gestures](https://www.duetdisplay.com/inapp/android-pricing#:~:text=Gesture%20support) | ? | [yes](https://www.samsung.com/ca/support/mobile-devices/how-to-use-a-second-screen-on-your-tablet/#:~:text=tablet%27s%20touch%20screen) |
 | **Pen with pressure** | yes (S Pen) | [yes](https://play.google.com/store/apps/details?id=com.kelocube.mirrorclient#:~:text=pressure%2Dsensitive%20styluses) | [yes](https://www.spacedesk.net/#:~:text=pressure%20sensitive%20stylus%20pen) | ? | ? | ? ([pen input yes](https://apps.microsoft.com/detail/9pltxw5dx5kb)) |
@@ -432,7 +433,7 @@ key `%USERPROFILE%\.android` (shared with Android Studio) and the source folder 
 
 * USB debugging must stay on.
 * On Xiaomi, Redmi and POCO, "Install via USB" can only be turned on with a Xiaomi account (and a SIM card on devices
-  with a SIM slot). USBCD therefore does not support these devices.
+  with a SIM slot). Without it, USBCD can't install its app. With it, USBCD works (tested on the Xiaomi Pad 7).
 * Latency typically 1–3 frames – fine for office work, video and most games.
 * One tablet at a time; pressure only in programs with Windows pen input (not WinTab).
 * Windows menus and notifications use the system font (Space Grotesk only in the tablet app).
